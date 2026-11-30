@@ -77,6 +77,19 @@ Measure your boom tube where the clamp will go and set `BOOM_D` (default 19 mm).
 | chain_end_fixed | 1 | Screws up into the J-rail shelf |
 | chain_mount_carriage | 1 | Chain end plus plate, bolts to the carriage's −y face |
 
+### Print plates
+
+`make plates` (needs `numpy` and `scipy`) packs every part onto four 256 mm beds, one subsystem per bed, so each can be printed in its own colour:
+
+| Plate | Parts |
+|---|---|
+| `plate_1_arm` | `bend_1..3`, `rail_seg` ×2 |
+| `plate_2_jrail_chain` | `base_frame`, `jrail_seg` ×2, `jarc_1..3`, `jrail_top_bracket`, `chain_link` ×25, `chain_end_fixed`, `chain_mount_carriage` |
+| `plate_3_carriage` | `carriage_a`, `carriage_b`, `slider` ×2, `lift_pinion`, `lidar_mount` |
+| `plate_4_hub_drive` | `hub`, `axle_spacer`, `orbit_pulley`, `orbit_motor_mount`, `boom_base`, `boom_cap`, `pi_tray`, `cw_sleeve`, `cw_box` |
+
+Parts are packed by their real outlines, 2 mm apart and 2 mm from the bed edge. Every part is a separate object in the `.3mf`, so you can set supports per object in Bambu Studio. `hub` (plate 4) and `jrail_top_bracket` (plate 2) need tree supports; skip brims at this spacing. Re-run `make stl plates` after measuring `LD06_HOLES` so the lidar mount on plate 3 is correct.
+
 Suggested material: PETG. Use 4 walls and 30–40% gyroid for the rail, bends, J-rail and hub.
 
 ## Hardware

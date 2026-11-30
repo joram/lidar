@@ -13,7 +13,7 @@ PARTS = boom_base boom_cap ceiling_plate orbit_pulley orbit_motor_mount hub axle
 STL   = $(PARTS:%=stl/%.stl)
 SRC   = gantry.scad params.scad chain.scad lib/gears.scad
 
-.PHONY: all stl check preview clean
+.PHONY: all stl check preview plates clean
 
 all: check
 
@@ -30,5 +30,9 @@ preview: $(SRC)
 	$(OPENSCAD) -q -o assembly.png --imgsize=1200,1600 --viewall --autocenter \
 		--camera=0,0,0,60,0,35,0 --colorscheme=Tomorrow gantry.scad
 
+# four colour-coded print beds (needs numpy + scipy)
+plates: $(STL)
+	python3 pack_plates.py --grouped --tries 150 --gap 2 --margin 2 --step 5
+
 clean:
-	rm -rf stl assembly.png
+	rm -rf stl plates assembly.png
