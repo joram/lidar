@@ -4,7 +4,7 @@ PI_DIR   ?= lidar
 
 SSH = ssh -o StrictHostKeyChecking=accept-new $(PI)
 
-.PHONY: setup ssh-key pi-deps pi-serial pi-clone pi-reboot-if-needed update ssh read service logs web-local capture
+.PHONY: setup ssh-key pi-deps pi-serial pi-clone pi-reboot-if-needed update ssh read service logs web-local capture cad
 
 ## setup: one-shot provisioning of the Pi (key, packages, UART, repo, web service)
 setup: ssh-key pi-deps pi-serial pi-clone service pi-reboot-if-needed
@@ -60,3 +60,7 @@ web-local:
 capture:
 	$(SSH) 'sudo systemctl stop lidar-web 2>/dev/null; python3 -c "import serial,sys; p=serial.Serial(\"/dev/serial0\",230400,timeout=2); p.reset_input_buffer(); sys.stdout.buffer.write(p.read(46080))"; sudo systemctl start lidar-web 2>/dev/null || true' > samples/capture.bin
 	@ls -l samples/capture.bin
+
+## cad: export the gantry STLs (cad/stl/) and check they fit the print bed
+cad:
+	$(MAKE) -C cad
