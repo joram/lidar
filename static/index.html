@@ -23,6 +23,11 @@
     border: 1px solid #30363d; border-radius: 4px; padding: 2px 7px; cursor: pointer; }
   #hud button:hover { background: #30363d; }
   #near { color: #ff7b72; }
+  #hud select { font: inherit; font-size: 12px; color: #c9d1d9; background: #21262d;
+    border: 1px solid #30363d; border-radius: 4px; padding: 1px 4px; }
+  #hud button:disabled { opacity: .4; cursor: default; }
+  #scanbtn.recording { background: #da3633; border-color: #f85149; color: #fff; }
+  #snapinfo { color: #8b949e; margin-top: 4px; }
   #help { position: fixed; bottom: 12px; left: 12px; color: #6e7681; }
   #cursor { position: fixed; bottom: 12px; right: 12px; color: #8b949e; }
 </style>
@@ -44,6 +49,18 @@
     <button id="rotl">⟲ 15°</button><button id="rotr">⟳ 15°</button>
     <button id="calreset">reset</button>
   </div>
+  <hr>
+  <div><b>snapshot</b></div>
+  <div class="btns">
+    <select id="secs" title="How long to average">
+      <option value="2">2 s</option><option value="5" selected>5 s</option>
+      <option value="10">10 s</option><option value="30">30 s</option>
+    </select>
+    <button id="scanbtn">● scan</button>
+    <button id="dlsvg" disabled>⤓ svg</button>
+    <button id="clearsnap" disabled>clear</button>
+  </div>
+  <div id="snapinfo">–</div>
 </div>
 <div id="help">scroll to zoom · drag to pan · double-click to reset view · s shadows · ← → rotate</div>
 <div id="cursor"></div>
@@ -196,6 +213,19 @@ function draw() {
     ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
   }
 
+  // averaged snapshot overlay
+  if (snapshot) {
+    ctx.strokeStyle = "#f0f6fc"; ctx.lineWidth = 2;
+    for (const seg of snapshot.segments) {
+      ctx.beginPath();
+      seg.forEach(([a, d], i) => { const [x, y] = toScreen(a, d); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#f0f6fc";
+    for (const [a, d] of snapshot.bins) { const [x, y] = toScreen(a, d); ctx.fillRect(x - 1.5, y - 1.5, 3, 3); }
+    ctx.lineWidth = 1;
+  }
+
   // nearest object marker: hold a hand near the lidar to see which way is which
   if (nearest) {
     const [x, y] = toScreen(nearest[0], nearest[1]);
@@ -261,6 +291,142 @@ addEventListener("keydown", e => {
   if (e.key === "ArrowRight") { cal.rot += e.shiftKey ? 1 : 5; saveCal(); }
 });
 
+// ---------------------------------------------------------------------------
+// snapshot: record for N seconds, median distance per angle bin, export SVG
+
+const BINS = 720;                 // 0.5 degree bins
+let recording = null;             // { until, scans: [] } while recording
+let snapshot = null;              // { bins: [[angle, dist]], segments, scans, secs, at }
+
+function median(v) {
+  v.sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+function buildSnapshot(scans, secs) {
+  const buckets = Array.from({ length: BINS }, () => []);
+  for (const s of scans)
+    for (const [a, d] of s) if (d > 50) buckets[Math.floor(a * BINS / 360) % BINS].push(d);
+  // keep bins that returned in at least 30% of scans; median rejects passers-by
+  // (~456 points/scan over 720 bins, so a solid surface fills a bin in ~63% of scans)
+  const ptsPerScan = scans.reduce((n, s) => n + s.length, 0) / Math.max(1, scans.length);
+  const expected = scans.length * Math.min(1, ptsPerScan / BINS);
+  const minHits = Math.max(1, Math.ceil(expected * 0.3));
+  const dist = buckets.map(b => (b.length >= minHits ? median(b) : 0));
+  const bins = [];
+  dist.forEach((d, i) => d && bins.push([(i + 0.5) * 360 / BINS, Math.round(d)]));
+
+  // join neighbouring bins into wall segments unless depth jumps
+  const segments = [];
+  let cur = [];
+  const close = (a, b) => Math.abs(a - b) < Math.max(80, 0.06 * Math.min(a, b));
+  for (let i = 0; i < BINS; i++) {
+    const d = dist[i];
+    if (d && cur.length && close(cur[cur.length - 1][1], d)) cur.push([(i + 0.5) * 360 / BINS, d]);
+    else { if (cur.length > 1) segments.push(cur); cur = d ? [[(i + 0.5) * 360 / BINS, d]] : []; }
+  }
+  // wrap: merge last segment into first if they meet at 0 degrees
+  if (cur.length > 1) {
+    if (segments.length && dist[0] && dist[BINS - 1] && close(dist[0], dist[BINS - 1]) && segments[0][0][0] < 1)
+      segments[0] = cur.concat(segments[0]);
+    else segments.push(cur);
+  }
+  return { bins, segments, scans: scans.length, secs, at: new Date() };
+}
+
+function snapshotSVG(s) {
+  // plan coordinates in mm, forward (after calibration) = up
+  const xy = (a, d) => {
+    const r = displayAngle(a) * Math.PI / 180;
+    return [Math.sin(r) * d, -Math.cos(r) * d];
+  };
+  // frame the plan on wall segments only, so a lone stray return doesn't blow up the bounds
+  const segPts = s.segments.filter(g => g.length >= 3).flat().map(([a, d]) => xy(a, d));
+  const framed = segPts.length ? segPts : s.bins.map(([a, d]) => xy(a, d));
+  const xs = framed.map(p => p[0]).concat(0), ys = framed.map(p => p[1]).concat(0);
+  const pad = 400;
+  const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad;
+  const lwGuess = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) / 500;
+  const minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad + lwGuess * 20;   // room for legend
+  const inFrame = ([x, y]) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+  const pts = s.bins.map(([a, d]) => xy(a, d)).filter(inFrame);
+  const W = maxX - minX, H = maxY - minY;
+  const px = 1200 / Math.max(W, H);                    // render size: longest side 1200px
+  const lw = Math.max(W, H) / 500;                     // line width scales with plan size
+  const f = n => n.toFixed(0);
+
+  const rings = [];
+  for (let r = 1000; r < Math.hypot(W, H); r += 1000)
+    rings.push(`<circle cx="0" cy="0" r="${r}"/>`);
+  const segs = s.segments.filter(seg => seg.every(([a, d]) => inFrame(xy(a, d)))).map(seg =>
+    `<polyline points="${seg.map(([a, d]) => xy(a, d).map(f).join(",")).join(" ")}"/>`);
+  const dots = pts.map(([x, y]) => `<circle cx="${f(x)}" cy="${f(y)}" r="${(lw * 0.9).toFixed(1)}"/>`);
+  const t = lw * 4;  // sensor marker size
+  const lx = minX + pad / 2, ly = maxY - lw * 16;
+  const stamp = s.at.toISOString().replace("T", " ").slice(0, 19);
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${f(minX)} ${f(minY)} ${f(W)} ${f(H)}"
+     width="${f(W * px)}" height="${f(H * px)}" font-family="monospace">
+  <title>lidar snapshot ${stamp}</title>
+  <desc>Units: mm. Sensor at origin. Median of ${s.scans} scans over ${s.secs}s, ${BINS} angle bins.
+Calibration: rotation ${Math.round(cal.rot)} deg, mirror ${cal.mirror}.</desc>
+  <rect x="${f(minX)}" y="${f(minY)}" width="${f(W)}" height="${f(H)}" fill="#ffffff"/>
+  <g fill="none" stroke="#e1e4e8" stroke-width="${(lw / 2).toFixed(1)}">${rings.join("")}</g>
+  <g fill="none" stroke="#1f2328" stroke-width="${lw.toFixed(1)}" stroke-linejoin="round" stroke-linecap="round">
+    ${segs.join("\n    ")}
+  </g>
+  <g fill="#0969da">${dots.join("")}</g>
+  <polygon points="0,${f(-t * 1.5)} ${f(-t)},${f(t)} ${f(t)},${f(t)}" fill="#cf222e"/>
+  <g transform="translate(${f(lx)} ${f(ly)})" fill="#1f2328" font-size="${f(lw * 9)}">
+    <rect x="0" y="0" width="1000" height="${f(lw * 2)}"/>
+    <text x="0" y="${f(lw * 12)}">0</text><text x="1000" y="${f(lw * 12)}" text-anchor="end">1 m</text>
+    <text x="1250" y="${f(lw * 4)}">${stamp} · ${s.scans} scans / ${s.secs}s · ${s.bins.length} pts</text>
+  </g>
+</svg>`;
+}
+
+function downloadSVG() {
+  if (!snapshot) return;
+  const blob = new Blob([snapshotSVG(snapshot)], { type: "image/svg+xml" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `lidar-${snapshot.at.toISOString().slice(0, 19).replace(/[:T]/g, "-")}.svg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function startRecording() {
+  if (recording) return;
+  const secs = +$("secs").value;
+  recording = { until: performance.now() + secs * 1000, secs, scans: [] };
+  $("scanbtn").classList.add("recording");
+  $("scanbtn").disabled = true;
+}
+
+function onScanForSnapshot(points) {
+  if (!recording) return;
+  recording.scans.push(points);
+  const left = Math.max(0, (recording.until - performance.now()) / 1000);
+  $("snapinfo").textContent = `recording… ${left.toFixed(1)} s · ${recording.scans.length} scans`;
+  if (left > 0) return;
+  snapshot = buildSnapshot(recording.scans, recording.secs);
+  recording = null;
+  $("scanbtn").classList.remove("recording");
+  $("scanbtn").disabled = false;
+  $("dlsvg").disabled = $("clearsnap").disabled = false;
+  $("snapinfo").textContent = `${snapshot.scans} scans → ${snapshot.bins.length} pts, ${snapshot.segments.length} segments`;
+  downloadSVG();
+}
+
+$("scanbtn").onclick = startRecording;
+$("dlsvg").onclick = downloadSVG;
+$("clearsnap").onclick = () => {
+  snapshot = null; $("snapinfo").textContent = "–";
+  $("dlsvg").disabled = $("clearsnap").disabled = true; draw();
+};
+
 // live data
 let frames = [];
 function connect() {
@@ -271,6 +437,7 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (scan.length) { trailScans.push(scan); if (trailScans.length > 8) trailScans.shift(); }
     scan = m.points;
+    onScanForSnapshot(scan);
     // nearest valid return beyond the sensor's own housing (~5 cm)
     nearest = null;
     for (const p of scan) if (p[1] > 50 && (!nearest || p[1] < nearest[1])) nearest = p;
