@@ -53,6 +53,8 @@ def serial_source(port, baud):
     with serial.Serial(port, baud, timeout=1) as s:
         s.reset_input_buffer()
         while True:
+            # batch reads: waking on every UART FIFO flush costs ~40% of a core
+            time.sleep(0.02)
             yield s.read(s.in_waiting or PACKET_LEN)
 
 
