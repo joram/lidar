@@ -15,6 +15,8 @@
   #status { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
     background: #f85149; margin-right: 6px; vertical-align: middle; }
   #status.live { background: #3fb950; }
+  #hud label { pointer-events: auto; cursor: pointer; user-select: none; }
+  #hud input { vertical-align: middle; margin: 0 4px 0 0; accent-color: #388bfd; }
   #help { position: fixed; bottom: 12px; left: 12px; color: #6e7681; }
   #cursor { position: fixed; bottom: 12px; right: 12px; color: #8b949e; }
 </style>
@@ -25,8 +27,9 @@
   <div><span id="status"></span><b>lidar</b></div>
   <div>rpm <b id="rpm">–</b> · scan hz <b id="hz">–</b></div>
   <div>points <b id="pts">–</b> · crc bad <b id="bad">–</b></div>
+  <div><label><input type="checkbox" id="shadow" checked>shadows</label></div>
 </div>
-<div id="help">scroll to zoom · drag to pan · double-click to reset</div>
+<div id="help">scroll to zoom · drag to pan · double-click to reset · s toggles shadows</div>
 <div id="cursor"></div>
 <script>
 const canvas = document.getElementById("c");
@@ -66,10 +69,48 @@ function intensityColor(i) {
   return `hsl(${h} 90% ${l}%)`;
 }
 
+// hatch pattern for regions the lidar can't see
+const hatch = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 10;
+  const g = c.getContext("2d");
+  g.fillStyle = "#07090c"; g.fillRect(0, 0, 10, 10);
+  g.strokeStyle = "#1a1f27"; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(-2, 12); g.lineTo(12, -2); g.moveTo(-2, 2); g.lineTo(2, -2);
+  g.moveTo(8, 12); g.lineTo(12, 8); g.stroke();
+  return ctx.createPattern(c, "repeat");
+})();
+
+const MAX_RANGE = 12000;  // mm; a return of 0 means nothing hit within range
+
+function drawShadows(cx, cy) {
+  // everything starts as shadow (unseen)...
+  ctx.fillStyle = hatch;
+  ctx.fillRect(0, 0, innerWidth, innerHeight);
+  if (!scan.length) return;
+  // ...then cut out the lit region: a polygon through every hit, in angle
+  // order. The edges where depth jumps from near to far trace the shadow
+  // cast behind each object.
+  const pts = scan.slice().sort((a, b) => a[0] - b[0]);
+  ctx.beginPath();
+  pts.forEach(([ang, dist], i) => {
+    const [x, y] = toScreen(ang, dist || MAX_RANGE);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = "#0f1620";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56,139,253,.25)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
 function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, innerWidth, innerHeight);
   const cx = innerWidth / 2 + view.ox, cy = innerHeight / 2 + view.oy;
+
+  if ($("shadow").checked) drawShadows(cx, cy);
 
   // range rings
   const step = niceStep(view.scale);
@@ -130,6 +171,10 @@ canvas.addEventListener("pointermove", e => {
   $("cursor").textContent = `${(Math.hypot(dx, dy) / 1000).toFixed(2)} m @ ${ang.toFixed(1)}°`;
 });
 canvas.addEventListener("dblclick", () => { view = { scale: 0.08, ox: 0, oy: 0 }; draw(); });
+$("shadow").addEventListener("change", draw);
+addEventListener("keydown", e => {
+  if (e.key === "s" && !e.ctrlKey && !e.metaKey) { $("shadow").checked ^= 1; draw(); }
+});
 
 // live data
 let frames = [];
