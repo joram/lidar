@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lidar</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0e11; color: #c9d1d9;
+    font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; border-radius: 6px;
+    background: rgba(13,17,23,.85); border: 1px solid #30363d; pointer-events: none; }
+  #hud b { color: #f0f6fc; font-weight: 600; }
+  #status { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: #f85149; margin-right: 6px; vertical-align: middle; }
+  #status.live { background: #3fb950; }
+  #help { position: fixed; bottom: 12px; left: 12px; color: #6e7681; }
+  #cursor { position: fixed; bottom: 12px; right: 12px; color: #8b949e; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div><span id="status"></span><b>lidar</b></div>
+  <div>rpm <b id="rpm">–</b> · scan hz <b id="hz">–</b></div>
+  <div>points <b id="pts">–</b> · crc bad <b id="bad">–</b></div>
+</div>
+<div id="help">scroll to zoom · drag to pan · double-click to reset</div>
+<div id="cursor"></div>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const $ = id => document.getElementById(id);
+
+let scan = [];
+let view = { scale: 0.08, ox: 0, oy: 0 };   // px per mm, pan offset px
+let dpr = 1;
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * dpr;
+  canvas.height = innerHeight * dpr;
+  draw();
+}
+addEventListener("resize", resize);
+
+// lidar angle is clockwise from forward; draw forward as up
+function toScreen(angleDeg, distMm) {
+  const a = angleDeg * Math.PI / 180;
+  const cx = innerWidth / 2 + view.ox, cy = innerHeight / 2 + view.oy;
+  return [cx + Math.sin(a) * distMm * view.scale, cy - Math.cos(a) * distMm * view.scale];
+}
+
+function niceStep(pxPerMm) {
+  // choose a ring spacing that lands ~80px apart
+  const target = 80 / pxPerMm;
+  const p = Math.pow(10, Math.floor(Math.log10(target)));
+  for (const m of [1, 2, 5, 10]) if (m * p >= target) return m * p;
+}
+
+function intensityColor(i) {
+  // low = deep blue, high = warm yellow
+  const t = Math.min(1, i / 220);
+  const h = 220 - t * 175, l = 45 + t * 15;
+  return `hsl(${h} 90% ${l}%)`;
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  const cx = innerWidth / 2 + view.ox, cy = innerHeight / 2 + view.oy;
+
+  // range rings
+  const step = niceStep(view.scale);
+  const maxR = Math.hypot(innerWidth, innerHeight) / view.scale;
+  ctx.lineWidth = 1;
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.fillStyle = "#6e7681";
+  for (let r = step, n = 0; r < maxR && n < 60; r += step, n++) {
+    ctx.strokeStyle = n % 5 === 4 ? "#30363d" : "#1c2128";
+    ctx.beginPath(); ctx.arc(cx, cy, r * view.scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillText(r >= 1000 ? `${r / 1000} m` : `${r} mm`, cx + 4, cy - r * view.scale - 3);
+  }
+  // axes
+  ctx.strokeStyle = "#1c2128";
+  ctx.beginPath();
+  ctx.moveTo(0, cy); ctx.lineTo(innerWidth, cy);
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, innerHeight);
+  ctx.stroke();
+
+  // points
+  for (const [ang, dist, inten] of scan) {
+    if (!dist) continue;
+    const [x, y] = toScreen(ang, dist);
+    ctx.fillStyle = intensityColor(inten);
+    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+  }
+
+  // sensor + forward marker
+  ctx.fillStyle = "#f0f6fc";
+  ctx.beginPath(); ctx.moveTo(cx, cy - 9); ctx.lineTo(cx - 6, cy + 6); ctx.lineTo(cx + 6, cy + 6);
+  ctx.closePath(); ctx.fill();
+}
+
+// zoom around cursor
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const f = Math.exp(-e.deltaY * 0.0015);
+  const ns = Math.min(5, Math.max(0.005, view.scale * f));
+  const k = ns / view.scale;
+  const mx = e.clientX - innerWidth / 2, my = e.clientY - innerHeight / 2;
+  view.ox = mx - (mx - view.ox) * k;
+  view.oy = my - (my - view.oy) * k;
+  view.scale = ns;
+  draw();
+}, { passive: false });
+
+let drag = null;
+canvas.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointerup", () => drag = null);
+canvas.addEventListener("pointermove", e => {
+  if (drag) {
+    view.ox += e.clientX - drag[0]; view.oy += e.clientY - drag[1];
+    drag = [e.clientX, e.clientY]; draw();
+  }
+  const dx = (e.clientX - innerWidth / 2 - view.ox) / view.scale;
+  const dy = -(e.clientY - innerHeight / 2 - view.oy) / view.scale;
+  const ang = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+  $("cursor").textContent = `${(Math.hypot(dx, dy) / 1000).toFixed(2)} m @ ${ang.toFixed(1)}°`;
+});
+canvas.addEventListener("dblclick", () => { view = { scale: 0.08, ox: 0, oy: 0 }; draw(); });
+
+// live data
+let frames = [];
+function connect() {
+  const es = new EventSource("/stream");
+  es.onopen = () => $("status").classList.add("live");
+  es.onerror = () => $("status").classList.remove("live");
+  es.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    scan = m.points;
+    const now = performance.now();
+    frames.push(now); frames = frames.filter(t => now - t < 2000);
+    $("rpm").textContent = m.rpm;
+    $("hz").textContent = (frames.length / 2).toFixed(1);
+    $("pts").textContent = scan.length;
+    $("bad").textContent = m.bad;
+    requestAnimationFrame(draw);
+  };
+}
+resize();
+connect();
+</script>
+</body>
+</html>

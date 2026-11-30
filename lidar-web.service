@@ -1,0 +1,15 @@
+[Unit]
+Description=Lidar live web display
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=john
+Group=dialout
+WorkingDirectory=/home/john/lidar
+ExecStart=/usr/bin/python3 server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

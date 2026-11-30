@@ -27,10 +27,25 @@ Override the target with `make setup PI=user@host`.
 
 Use 3.3V logic on the Pi's RX pin.
 
+`make setup` also installs the `lidar-web` systemd service, so the live display
+is at **http://lidar.local:8000/** whenever the Pi is on.
+
 ## Usage
 
 ```
-make read      # dump 100 raw bytes from /dev/serial0 @ 230400
-make update    # git pull on the Pi
-make ssh       # shell on the Pi
+make update     # git pull on the Pi and restart the web service
+make logs       # follow web service logs
+make read       # dump 100 raw bytes from /dev/serial0 @ 230400
+make capture    # record ~2s of raw bytes into samples/capture.bin
+make web-local  # run the display locally, replaying samples/capture.bin
+make ssh        # shell on the Pi
 ```
+
+## Code
+
+- `lidar.py` – LD06/LD19 packet parser: 47-byte packets, CRC8 (poly 0x4D),
+  12 points each, grouped into 360° scans by `ScanAssembler`.
+- `server.py` – stdlib HTTP server; reads serial (or `--replay FILE`) in a
+  thread and pushes each full scan to the browser over Server-Sent Events.
+- `static/index.html` – canvas top-down view: range rings, points coloured by
+  intensity, scroll to zoom, drag to pan.
